@@ -51,6 +51,19 @@ The Copilot trace also counts the prompt tokens that came from cache. The script
 
 In the first group the history is mostly gone after about five minutes. The trace hides the names of the models, so it does not show why the two groups differ. Every model has its own row in [results.md](results.md).
 
+## How early can a KV prefetch hint be sent?
+
+`prefetch_lead.py` replays the human turns of one Copilot day through a simulated CPU tier with LRU eviction on top of a disk tier. Every hint arrives a fixed time before its request. It is behind our comment in [vllm-project/vllm#70499](https://github.com/vllm-project/vllm/pull/70499). These four commands print the numbers of both tables there:
+
+```
+python prefetch_lead.py pauses-cache/date.2026-06-03.tar.gz --leads 10 20 23 30 60
+python prefetch_lead.py pauses-cache/date.2026-06-03.tar.gz --share 0.45 --leads 80
+python prefetch_lead.py pauses-cache/date.2026-06-07.tar.gz --hours 8 19 --leads 17
+python prefetch_lead.py pauses-cache/date.2026-06-07.tar.gz --hours 8 19 --share 0.45 --leads 61
+```
+
+It needs only the standard library and the archives that `pauses.py` leaves in `pauses-cache/`. What the simulation assumes is at the top of the file.
+
 ## What this does not show
 
 - It is not a picture of all chat. Only Bailian and WildChat are chat. The other rows are people working with coding agents and assistants.
