@@ -9,8 +9,10 @@ A hint arrives LEAD seconds before the request and promotes the conversation's K
     python3 prefetch_lead.py date.2026-06-03.tar.gz --share 0.45 --leads 80 100 120
     python3 prefetch_lead.py date.2026-06-07.tar.gz --hours 8 19
     python3 prefetch_lead.py date.2026-06-07.tar.gz --hours 8 19 --share 0.45 --leads 80 100 120
+    python3 prefetch_lead.py date.2026-06-03.tar.gz --leads 23 124 --no-refresh --by-hour
 
 What it assumes:
+  - a hint also refreshes the eviction order of KV that is already in the CPU tier; --no-refresh leaves that KV where it is;
   - a hint names at most CAP tokens (1,024 block hashes of 64 tokens); the rest is read when the request arrives;
   - a conversation is evicted in two pieces, the part a hint can name and the rest, sized by their tokens;
   - nothing is retained by a lease, the disk tier holds everything, and a promotion takes no time;
@@ -83,9 +85,9 @@ def scene(turns, hours, share):
     return w0, w1, share * live * sum(sizes) / len(sizes), sizes, live
 
 
-def replay(turns, capacity, lead, w0, w1, cap=CAP_TOKENS):
+def replay(turns, capacity, lead, w0, w1, cap=CAP_TOKENS, refresh=True, by_hour=None):
     """-> tokens read from disk, share of returning turns that find the hinted part and all of their KV in the CPU tier,
-    lifetimes of the evicted chunks as (seconds, tokens)"""
+    lifetimes of the evicted chunks as (seconds, tokens); by_hour, if given, collects them for every UTC hour of the day"""
     events = []
     for i, (_, start, end, _, _, nxt) in enumerate(turns):
         events += [(start, 0, i), (end, 1, i)]
@@ -112,6 +114,8 @@ def replay(turns, capacity, lead, w0, w1, cap=CAP_TOKENS):
             used -= old
             if w0 <= now < w1:
                 lifetimes.extend((now - ready, b - a) for ready, a, b in gone)
+            if by_hour is not None:
+                by_hour.setdefault(int(now % 86400 // 3600), []).extend((now - ready, b - a) for ready, a, b in gone)
         if used + size <= capacity:
             tier[key] = (size, chunks)
             used += size
@@ -136,7 +140,8 @@ def replay(turns, capacity, lead, w0, w1, cap=CAP_TOKENS):
         elif kind == 2 and now < nxt:                            # the hint
             key, part = parts(conv, size)[-1]
             if key in tier:
-                tier.move_to_end(key)
+                if refresh:
+                    tier.move_to_end(key)
             else:
                 read += part if w0 <= now < w1 else 0.0
                 put(key, part, now, [])
@@ -160,17 +165,21 @@ def main():
     p.add_argument("--share", type=float, default=0.16, help="live conversations the CPU tier holds")
     p.add_argument("--leads", nargs="+", type=float, default=(5, 10, 20, 30, 60))
     p.add_argument("--cap", type=float, default=CAP_TOKENS, help="tokens one hint can name")
+    p.add_argument("--no-refresh", action="store_true", help="a hint leaves KV that is already in the CPU tier where it is in the eviction order")
+    p.add_argument("--by-hour", action="store_true", help="print the 5th percentile without hints for every UTC hour of the day")
     a = p.parse_args()
     turns = timeline(read_day(a.archive))
     w0, w1, capacity, sizes, live = scene(turns, a.hours, a.share)
     print("%d returning turns, %.0f live conversations, the CPU tier holds %.0f of them" % (len(sizes), live, a.share * live))
     print("one hint covers the whole conversation in %.0f %% of the returning turns" % (100 * sum(s <= a.cap for s in sizes) / len(sizes)))
-    base = None
+    base, hours = None, {}
     for lead in (None, *a.leads):
-        read, head, whole, lifetimes = replay(turns, capacity, lead, w0, w1, a.cap)
+        read, head, whole, lifetimes = replay(turns, capacity, lead, w0, w1, a.cap, not a.no_refresh, hours if lead is None else None)
         base = base or read
         print("%-17s disk reads %.2f | found in the CPU tier: hinted part %3.0f %%, whole conversation %3.0f %% | chunk lifetime at eviction, 5th percentile %3.0f s"
               % ("no hints" if lead is None else "%g s before" % lead, read / base, 100 * head, 100 * whole, percentile(lifetimes, 0.05)))
+    if a.by_hour:
+        print("5th percentile without hints, seconds by UTC hour: " + ", ".join("%02d %.0f" % (h, percentile(hours[h], 0.05)) for h in sorted(hours)))
 
 
 if __name__ == "__main__":

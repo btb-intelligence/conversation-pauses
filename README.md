@@ -64,6 +64,15 @@ python prefetch_lead.py pauses-cache/date.2026-06-07.tar.gz --hours 8 19 --share
 
 It needs only the standard library and the archives that `pauses.py` leaves in `pauses-cache/`. What the simulation assumes is at the top of the file.
 
+By default the simulation assumes that a hint also refreshes the eviction order of KV that is already in the CPU tier. `--no-refresh` leaves that KV where it is, which is how #70499 behaves at dfd8afd6e0. `--by-hour` prints the percentile for every UTC hour. These four commands print the numbers of our second comment there:
+
+```
+python prefetch_lead.py pauses-cache/date.2026-06-03.tar.gz --leads 23 124 --no-refresh --by-hour
+python prefetch_lead.py pauses-cache/date.2026-06-03.tar.gz --share 0.45 --leads 80 521 --no-refresh --by-hour
+python prefetch_lead.py pauses-cache/date.2026-06-07.tar.gz --hours 8 19 --leads 17 35 --no-refresh --by-hour
+python prefetch_lead.py pauses-cache/date.2026-06-07.tar.gz --hours 8 19 --share 0.45 --leads 61 167 --no-refresh --by-hour
+```
+
 ## What this does not show
 
 - It is not a picture of all chat. Only Bailian and WildChat are chat. The other rows are people working with coding agents and assistants.
