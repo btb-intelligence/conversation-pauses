@@ -73,6 +73,68 @@ python prefetch_lead.py pauses-cache/date.2026-06-07.tar.gz --hours 8 19 --leads
 python prefetch_lead.py pauses-cache/date.2026-06-07.tar.gz --hours 8 19 --share 0.45 --leads 61 167 --no-refresh --by-hour
 ```
 
+Since 3039045c, #70499 records an access for every hinted chunk, so it behaves like the default mode here. These four commands print the numbers of [our comment on the docs](https://github.com/vllm-project/vllm/pull/70499#discussion_r5088546871): a lead of half of the 5th percentile, then the percentile itself.
+
+```
+python prefetch_lead.py pauses-cache/date.2026-06-03.tar.gz --leads 23 47
+python prefetch_lead.py pauses-cache/date.2026-06-03.tar.gz --share 0.45 --leads 80 159
+python prefetch_lead.py pauses-cache/date.2026-06-07.tar.gz --hours 8 19 --leads 17 35
+python prefetch_lead.py pauses-cache/date.2026-06-07.tar.gz --hours 8 19 --share 0.45 --leads 61 122
+```
+
+### The same replay through vLLM's code
+
+`prefetch_vllm.py` replays the same turns through the `TieringOffloadingManager` of a vLLM checkout. vLLM's own code takes the hints, promotes and stores the KV, and picks what to evict. There is no GPU, and the disk tier is a stub that answers at once. Leads are relative to the 5th percentile that vLLM's own lifetime metric shows without hints. The table gives the share of returning turns that find the hinted KV in the CPU tier, with LRU:
+
+| day, live conversations the CPU tier holds | 5th percentile without hints | no hints | half of it ahead, dfd8afd6e0 | half of it ahead, 4e64c8752a | all of it ahead, 4e64c8752a |
+|---|---:|---:|---:|---:|---:|
+| Wednesday, 16% | 32.5 s | 15% | 92% | 99% | 18% |
+| Wednesday, 45% | 144.1 s | 47% | 88% | 99% | 44% |
+| Sunday, 16% | 16.0 s | 13% | 95% | 99% | 86% |
+| Sunday, 45% | 106.7 s | 47% | 89% | 99% | 62% |
+
+99% is the most this replay can show: the other 1% return to a conversation whose previous turn ended before the replay starts, so they get no hint. [dfd8afd6e0](https://github.com/vllm-project/vllm/commit/dfd8afd6e05cecfab4ceb318806f76a96cfab3a5) is the version before hints refreshed the chunks that were already in the CPU tier, [4e64c8752a](https://github.com/vllm-project/vllm/commit/4e64c8752afa1b6eae0c477ff69101148defdb8e) has the change.
+
+The commands, from the root of a checkout of the pull request where the offloading unit tests run:
+
+```
+export PYTHONPATH=.
+python path/to/prefetch_vllm.py path/to/pauses-cache/date.2026-06-03.tar.gz
+python path/to/prefetch_vllm.py path/to/pauses-cache/date.2026-06-03.tar.gz --share 0.45
+python path/to/prefetch_vllm.py path/to/pauses-cache/date.2026-06-07.tar.gz --hours 8 19
+python path/to/prefetch_vllm.py path/to/pauses-cache/date.2026-06-07.tar.gz --hours 8 19 --share 0.45
+```
+
+The percentile is lower than in the simulation: 16 s instead of 35 s on Sunday at 16%. vLLM puts KV that comes back from disk into the CPU tier when the request arrives. `prefetch_lead.py` does so only when the turn is over, so its CPU tier has more room. With that one step changed, the simulation gives 16 s as well.
+
+### A lease on the hint
+
+`lease_vllm.py` replays [a question from #70499](https://github.com/vllm-project/vllm/pull/70499#issuecomment-8196865101): a hint that joins a lease, and what this costs the conversations that send no hint. A random half of the conversations sends hints. The table shows how often the other half finds its KV in the CPU tier, averaged over five random choices, with LRU at 4e64c8752a. It is the table of [our answer](https://github.com/vllm-project/vllm/pull/70499#issuecomment-8197922065):
+
+| day, live conversations the CPU tier holds | 5th percentile without hints | no hints | hint sent half of it ahead | all of it ahead | the same, with a lease |
+|---|---:|---:|---:|---:|---:|
+| Wednesday, 16% | 32.5 s | 14.7% | 13.0% | 11.7% | 11.4% |
+| Wednesday, 45% | 144.1 s | 47.3% | 44.9% | 43.3% | 42.8% |
+| Sunday, 16% | 16.0 s | 13.5% | 12.8% | 12.1% | 12.1% |
+| Sunday, 45% | 106.7 s | 46.8% | 44.8% | 43.2% | 42.9% |
+
+The conversations that send hints find the hinted KV in 99% of their turns, with half of the lead or with the lease. With all of the lead and no lease it is 39.7%, 55.1%, 92.3% and 79.5%. The lease lasts one second longer than the lead; `--ttl` changes that:
+
+- **Too short.** On Sunday at 16%, with every conversation sending hints (`--hinted 100 --leads 1 --ttl 14`), a lease that ends 2 s before the request leaves 87%, against 86% without a lease and 99% with a whole one.
+- **Too long.** With a quarter of the conversations sending hints and 300 s (`--hinted 25 --leads 1 --ttl 300`), the others drop from 13.5% to 5.4% there.
+
+```
+export PYTHONPATH=.
+python path/to/lease_vllm.py path/to/pauses-cache/date.2026-06-03.tar.gz --seeds 5
+python path/to/lease_vllm.py path/to/pauses-cache/date.2026-06-03.tar.gz --share 0.45 --seeds 5
+python path/to/lease_vllm.py path/to/pauses-cache/date.2026-06-07.tar.gz --hours 8 19 --seeds 5
+python path/to/lease_vllm.py path/to/pauses-cache/date.2026-06-07.tar.gz --hours 8 19 --share 0.45 --seeds 5
+```
+
+On our machine a Wednesday command takes about half an hour and a Sunday one about five minutes. Without `--seeds 5` it is about a third of that; one choice can shift a whole row by up to 1.6 points, but the differences between its columns only by about 0.2.
+
+A `cpu.prefetch` cannot join a lease yet, so the script adds the lease itself: right after the hint's job, a request that only accesses the hinted chunks finishes with a `cpu.retain`. vLLM's own code grants the lease, orders the evictions and ends the lease. Every hint here is followed by its request; one that is not would hold its room for nothing.
+
 ## What this does not show
 
 - It is not a picture of all chat. Only Bailian and WildChat are chat. The other rows are people working with coding agents and assistants.
