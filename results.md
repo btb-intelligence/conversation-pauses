@@ -1,4 +1,4 @@
-# Output of `uv run pauses.py`, 25 December 2026
+# Output of `uv run pauses.py`, 30 December 2026
 
 Pause: from the end of a model reply to the next request of the person.
 "Median up to 300 s" leaves out every pause longer than 300 s, the cap of the workload.
@@ -16,6 +16,19 @@ Pause: from the end of a model reply to the next request of the person.
 | TraceLab, Codex only | 32,575 | 20 s | **72 s** | 292 s | 54% | 25% | 39 s | 126 s |
 | FreeInference, coding and assistant agents | 73,458 | 31 s | **96 s** | 290 s | 62% | 24% | 59 s | 135 s |
 | log-normal, mean 300 s, std 900 s, clipped to 1–3,600 s |  | 34 s | **95 s** | 264 s | 62% | 22% | 62 s | 134 s |
+
+How many of the people who return are back within this time? Only pauses that ended in a return are counted.
+
+| trace | 1 min | 5 min | 10 min | 20 min | 30 min | 1 h | 2 h |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Bailian trace A, chat | 37% | 77% | 88% | 95% | 98% | 100% | 100% |
+| WildChat-4.8M, chat | 39% | 75% | 85% | 91% | 94% | 96% | 98% |
+| GitHub Copilot, Wed 3 June 2026 | 26% | 65% | 77% | 86% | 90% | 94% | 97% |
+| GitHub Copilot, Sun 7 June 2026 | 29% | 69% | 82% | 89% | 92% | 96% | 98% |
+| TraceLab, Claude Code and Codex | 38% | 74% | 85% | 91% | 93% | 96% | 97% |
+| TraceLab, Claude Code only | 31% | 73% | 85% | 90% | 93% | 96% | 97% |
+| TraceLab, Codex only | 46% | 75% | 84% | 91% | 93% | 96% | 97% |
+| FreeInference, coding and assistant agents | 38% | 76% | 85% | 91% | 93% | 96% | 97% |
 
 GitHub Copilot, 2026-06-03: how often was more than half of the history still in cache after a pause?
 Same model before and after. Models with at least 250 returns after a pause of 5 to 20 minutes.

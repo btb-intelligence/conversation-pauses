@@ -16,6 +16,53 @@ A benchmark for a chat or agent server has to decide how long a simulated person
 
 The first row is not a trace. It is the pause set by the `interactive-chat` workload of [inference-perf](https://github.com/kubernetes-sigs/inference-perf) at commit 867ee5d. The means differ as well: with every longer pause counted as 300 s, as in the workload, the traces have means of 135–170 s, and the workload has 45 s. The full output, with two more columns, is in [results.md](results.md).
 
+## Use these pauses in your own test
+
+`pauses.csv` holds the pauses of every trace as 103 quantiles. `sample_pauses.py` draws from it; it needs no download and no packages:
+
+```
+python sample_pauses.py wildchat 10
+```
+
+```python
+from sample_pauses import sampler
+
+pause = sampler("wildchat", seed=1, cap=1200)
+time.sleep(pause())  # seconds
+```
+
+The columns are `bailian`, `wildchat`, `copilot_wed`, `copilot_sun`, `tracelab`, `tracelab_claude`, `tracelab_codex` and `freeinference`. The pause starts at the end of a reply. Some people come back after hours or days, so set a `cap` that fits the length of your run.
+
+If your tool only takes a distribution: a log-normal with a mean of 300 s and a standard deviation of 900 s, clipped to 1–3,600 s, has a median of 95 s and quartiles of 34 and 264 s, close to the two chat traces. In inference-perf, for a workload like `interactive-chat`:
+
+```yaml
+tool_call_latency_sec:
+  type: lognormal
+  min: 1
+  max: 3600
+  mean: 300
+  std_dev: 900
+```
+
+The `synthetic_agentic` generator there has its own field for this, `user_think_time_sec`; it is a fixed 10 s if omitted.
+
+## How many people are back in time?
+
+A TTL, a lease or a session timeout keeps something ready for a while. This is the share of the returns that come within that time. Pauses that never ended in a return are not in the table, so it does not say how much is kept for nothing.
+
+| trace | 1 min | 5 min | 10 min | 20 min | 30 min | 1 h | 2 h |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Bailian trace A, chat | 37% | 77% | 88% | 95% | 98% | 100% | 100% |
+| WildChat-4.8M, chat | 39% | 75% | 85% | 91% | 94% | 96% | 98% |
+| GitHub Copilot, Wed 3 June 2026 | 26% | 65% | 77% | 86% | 90% | 94% | 97% |
+| GitHub Copilot, Sun 7 June 2026 | 29% | 69% | 82% | 89% | 92% | 96% | 98% |
+| TraceLab, Claude Code and Codex | 38% | 74% | 85% | 91% | 93% | 96% | 97% |
+| TraceLab, Claude Code only | 31% | 73% | 85% | 90% | 93% | 96% | 97% |
+| TraceLab, Codex only | 46% | 75% | 84% | 91% | 93% | 96% | 97% |
+| FreeInference, coding and assistant agents | 38% | 76% | 85% | 91% | 93% | 96% | 97% |
+
+Bailian covers two hours and each Copilot file one day, so their longest pauses are missing.
+
 ## Run it
 
 ```
@@ -26,7 +73,7 @@ One file, three to four minutes on a fast connection, about 1 GB of downloads, n
 
 `uv run pauses.py bailian tracelab` runs only the traces you name. The names are `workload`, `bailian`, `wildchat`, `copilot`, `tracelab`, `freeinference` and `suggestion`.
 
-Every dataset is pinned to a fixed revision, so your output should match [results.md](results.md).
+Every dataset is pinned to a fixed revision, so your output should match [results.md](results.md). `--quantiles pauses.csv` also writes the quantiles.
 
 ## What counts as a pause
 
@@ -204,6 +251,10 @@ This repository contains no data. The script downloads what it needs from the or
 | FreeInference agentic trace | Nixon et al., [arXiv 2612.11778](https://arxiv.org/abs/2612.11778) | [Hugging Face](https://huggingface.co/datasets/harvardMadsys/freeinference_agentic_trace), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
 
 Contains information from [WildChat-4.8M](https://huggingface.co/datasets/allenai/WildChat-4.8M) which is made available under the [ODC Attribution License](https://opendatacommons.org/licenses/by/1-0/).
+
+## Cite
+
+[CITATION.cff](CITATION.cff) has the entry; GitHub shows it under "Cite this repository". The note itself is at https://btbintelligence.com/research/pauses/.
 
 ## License
 

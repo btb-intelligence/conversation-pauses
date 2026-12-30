@@ -1,0 +1,34 @@
+cff-version: 1.2.0
+message: If you use this table or these scripts, please cite them as below.
+type: software
+title: "conversation-pauses: how long people pause between messages to AI"
+abstract: >-
+  Measures the time from the end of a model reply to the next message of the person in five public traces of real
+  use, 695,114 pauses in all, and prints it next to the pause of the interactive-chat workload of inference-perf.
+authors:
+  - family-names: Bodnarsky
+    given-names: Artjom
+    affiliation: BTB Intelligence
+repository-code: https://github.com/btb-intelligence/conversation-pauses
+url: https://btbintelligence.com/research/pauses/
+license: Apache-2.0
+version: 1.0.0
+date-released: 2026-12-30
+keywords:
+  - LLM serving
+  - KV cache
+  - multi-turn
+  - think time
+  - benchmark
+preferred-citation:
+  type: report
+  title: "How Long People Pause: Gaps Between Messages in Five Public AI Traces"
+  authors:
+    - family-names: Bodnarsky
+      given-names: Artjom
+      affiliation: BTB Intelligence
+  institution:
+    name: BTB Intelligence
+  year: 2026
+  month: 12
+  url: https://btbintelligence.com/research/pauses/

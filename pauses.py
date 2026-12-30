@@ -16,6 +16,9 @@ of the `interactive-chat` workload of inference-perf.
 
 Without uv: `pip install certifi numpy pyarrow`, then `python pauses.py`.
 
+`--quantiles pauses.csv` also writes the pauses of every trace as 103 quantiles. The file in this repository was made
+that way, and sample_pauses.py draws pauses from it without any download.
+
 A pause runs from the end of a model reply to the next request of the person in the same
 conversation. inference-perf counts it the same way: it waits for the reply, sleeps, and only then
 sends the next turn. A request sent before the previous reply was finished is not a pause: it is left
@@ -338,9 +341,10 @@ def copilot(folder: pathlib.Path, day: str, sha256: str) -> np.ndarray:
 
     From the end of the last model call of one user turn to the start of the first call of the next. The schema does
     not say which end of a call `timestamp` marks. We read it as the end. Then 0.1 % of neighbouring calls inside a
-    turn overlap; read as the start, 34 % would (122,843 pairs, 7 June). The cache agrees: for the eight models that
-    drop it at about 300 s, the share of returns that still find it falls from 57 % to 4 % within ten seconds when the
-    stamp is the end of a call, and over half a minute when it is the start.
+    turn overlap; read as the start, 34 % would (1,577,052 pairs, 3 June). The cache agrees: for the eight models that
+    drop it at about 300 s, counted from the start of the last call before the pause, the share of returns that still
+    find it falls from 57 % to 4 % within ten seconds when the stamp is the end of a call, and over half a minute when
+    it is the start.
 
     The first call after a pause also says how many of its prompt tokens came from cache. They are kept in RETURNS for
     the second table, when the model is the same before and after the pause and the record has the count.
@@ -433,6 +437,42 @@ HEADER = """Pause: from the end of a model reply to the next request of the pers
 |---|---:|---:|---:|---:|---:|---:|---:|---:|"""
 
 
+WITHIN = {"1 min": 60, "5 min": 300, "10 min": 600, "20 min": 1200, "30 min": 1800, "1 h": 3600, "2 h": 7200}
+
+WITHIN_HEADER = f"""
+How many of the people who return are back within this time? Only pauses that ended in a return are counted.
+
+| trace | {" | ".join(WITHIN)} |
+|---|{"---:|" * len(WITHIN)}"""
+
+COLUMNS = {
+    "Bailian trace A, chat": "bailian",
+    "WildChat-4.8M, chat": "wildchat",
+    "GitHub Copilot, Wed 3 June 2026": "copilot_wed",
+    "GitHub Copilot, Sun 7 June 2026": "copilot_sun",
+    "TraceLab, Claude Code and Codex": "tracelab",
+    "TraceLab, Claude Code only": "tracelab_claude",
+    "TraceLab, Codex only": "tracelab_codex",
+    "FreeInference, coding and assistant agents": "freeinference",
+}
+
+LEVELS = (0.001, 0.005, *(percent / 100 for percent in range(1, 100)), 0.995, 0.999)
+
+
+def within_table(measured: dict[str, np.ndarray]):
+    print(WITHIN_HEADER)
+    for title, pause in measured.items():
+        print(f"| {title} | " + " | ".join(f"{np.mean(pause <= limit):.0%}" for limit in WITHIN.values()) + " |")
+
+
+def write_quantiles(measured: dict[str, np.ndarray], path: pathlib.Path):
+    columns = [np.quantile(pause, LEVELS) for pause in measured.values()]
+    with open(path, "w", encoding="utf-8") as out:
+        print("quantile", *(COLUMNS[title] for title in measured), sep=",", file=out)
+        for level, *row in zip(LEVELS, *columns):
+            print(f"{level:g}", *(f"{seconds:.6g}" for seconds in row), sep=",", file=out)
+
+
 CACHE_HEADER = """
 GitHub Copilot, {day}: how often was more than half of the history still in cache after a pause?
 Same model before and after. Models with at least {least} returns after a pause of 5 to 20 minutes.
@@ -467,11 +507,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("traces", nargs="*", metavar="trace", help="any of: " + ", ".join(ROWS))
     parser.add_argument("--cache", type=pathlib.Path, default="pauses-cache", help="folder for downloaded archives")
+    parser.add_argument("--quantiles", type=pathlib.Path, metavar="FILE", help="also write the quantiles to this CSV file")
     options = parser.parse_args()
     unknown = set(options.traces) - set(ROWS)
     if unknown:
         parser.error(f"unknown trace: {', '.join(sorted(unknown))}")
 
+    measured = {}
     print(HEADER, flush=True)
     for name in options.traces or ROWS:
         for title, measure in ROWS[name].items():
@@ -480,6 +522,8 @@ def main():
             except (OSError, http.client.HTTPException) as error:
                 sys.exit(f"{title}: {error}. Check the network connection and run again.")
             pause = everything[everything > 0]
+            if title in COLUMNS:
+                measured[title] = pause
             low, middle, high = np.percentile(pause, (25, 50, 75))
             count = "" if name in ("workload", "suggestion") else f"{len(pause):,}"  # these two rows are computed
             print(
@@ -491,8 +535,12 @@ def main():
             if len(pause) < len(everything):
                 early = 1 - len(pause) / len(everything)
                 say(f"{title}: {early:.2%} of requests came before the previous reply had ended, left out")
+    if measured:
+        within_table(measured)
     for day in RETURNS:
         cache_table(day)
+    if measured and options.quantiles:
+        write_quantiles(measured, options.quantiles)
 
 
 if __name__ == "__main__":
