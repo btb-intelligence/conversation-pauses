@@ -135,6 +135,26 @@ On our machine a Wednesday command takes about half an hour and a Sunday one abo
 
 A `cpu.prefetch` cannot join a lease yet, so the script adds the lease itself: right after the hint's job, a request that only accesses the hinted chunks finishes with a `cpu.retain`. vLLM's own code grants the lease, orders the evictions and ends the lease. Every hint here is followed by its request; one that is not would hold its room for nothing.
 
+## When is an agent session forgotten?
+
+`replay_sessions.rs` replays the same day through the session gate that [ai-dynamo/dynamo#21540](https://github.com/ai-dynamo/dynamo/pull/21540) adds to NVIDIA Dynamo. The gate forgets a session that stays idle for `session_expiry`. The first number is the share of the turns opened by a returning person that find their session forgotten. The other two compare the demand that the gate expects with the tokens of the sessions that do call again, within an hour and later that day, on average from 10:00 to 16:00 UTC. At 7851090f, with everything else at its default:
+
+| `session_expiry` | Wednesday: forgotten | expected / needed within an hour | later that day | Sunday: forgotten | expected / needed within an hour | later that day |
+|---|---:|---:|---:|---:|---:|---:|
+| 20 min, the default there | 14.2% | 48% | 29% | 10.7% | 55% | 31% |
+| 1 h | 6.2% | 93% | 57% | 4.4% | 93% | 52% |
+| 2 h | 3.1% | 156% | 95% | 2.5% | 144% | 81% |
+| 24 h | 0% | 1,065% | 650% | 0% | 1,023% | 574% |
+
+```
+python session_calls.py pauses-cache/date.2026-06-03.tar.gz calls.csv
+cp replay_sessions.rs path/to/dynamo/lib/router/admission/examples/
+cd path/to/dynamo
+cargo run --release -p dynamo-admission --example replay_sessions -- path/to/calls.csv 1200 3600 7200 86400
+```
+
+`session_calls.py` takes a few minutes for a Wednesday; the replay itself takes a few seconds. The tokens are the longest prompt of each session so far, as in the gate.
+
 ## One think time for all, or a spread: SGLang's multi-turn benchmark
 
 `think_time_sglang.py` replays the client loop of `benchmark/hicache/bench_multiturn.py` on a simulated clock, through SGLang's own `ReadyQueue` and `RadixCache.create_simulated()` with LRU eviction: 256 clients, 5 turns, 16 requests per second. The cache has one size for the whole run, given as a share of all history tokens after turn 5. It is behind our comment in [sgl-project/sglang#59644](https://github.com/sgl-project/sglang/pull/59644).
