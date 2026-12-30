@@ -155,12 +155,13 @@ A pass over the clients takes 16 s here. If one think time for all is longer tha
 The log-normal rows use sigma 1.6. For the traces above, ln(p75 / p25) / 1.35 gives a sigma of 1.45 to 1.72. That describes the middle half of the pauses; the long tail is heavier. The short version ends after 3 minutes on the simulated clock.
 
 ```
-export PYTHONPATH=python   # from the root of an SGLang checkout at the branch think-time-sigma
+git am path/to/sglang_think_time_sigma.patch   # from the root of an SGLang checkout at #59644
+export PYTHONPATH=python
 python path/to/think_time_sglang.py --seeds 1 2 3 --by-turn
 python path/to/think_time_sglang.py --seeds 1 2 3 --by-turn --think-times 5 --think-time-max 60
 ```
 
-The branch is in [btb-intelligence/sglang](https://github.com/btb-intelligence/sglang/tree/think-time-sigma). There is no server and no GPU here. Latency does not depend on a hit, and the new tokens of a request take cache room only when it ends.
+The patch adds `--think-time-sigma` and `--think-time-max` to the benchmark. There is no server and no GPU here. Latency does not depend on a hit, and the new tokens of a request take cache room only when it ends.
 
 ## What this does not show
 

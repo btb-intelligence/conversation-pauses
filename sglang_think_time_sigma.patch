@@ -1,0 +1,264 @@
+From 4ab32f6c9803491ad3c402a7b9a5e2e4996848b4 Mon Sep 17 00:00:00 2001
+From: Artjom Bodnarsky <94310132+Artjom77@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 08:20:08 +0200
+Subject: [PATCH] [Feat] hicache: Add --think-time-sigma for log-normal think
+ times in bench_multiturn
+
+If one think time for every client is longer than a pass over the
+clients, they return in the order they left. An LRU cache then finds
+everyone's history until the histories outgrow it, and after that no
+one's. In five public traces of chat and coding-agent use the middle
+half of the pauses between two messages fits a log-normal distribution
+with sigma 1.45 to 1.72.
+
+--think-time-sigma draws each wait from a log-normal distribution with
+--think-time as its median, and --think-time-max caps the longest draws.
+The default keeps the fixed wait. Every client draws from its own
+generator, seeded by --seed, so the waits do not depend on the order in
+which responses complete. The waiting list becomes a heap, because
+random waits do not preserve that order.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01K5uTd4TMSaw4aVJhGTmBD7
+---
+ benchmark/hicache/README.md                   |  9 +++
+ benchmark/hicache/bench_multiturn.py          | 63 +++++++++++++--
+ .../unit/bench/test_hicache_multiturn.py      | 76 +++++++++++++++++++
+ 3 files changed, 142 insertions(+), 6 deletions(-)
+
+diff --git a/benchmark/hicache/README.md b/benchmark/hicache/README.md
+index ff7da06af7..5eedb99660 100644
+--- a/benchmark/hicache/README.md
++++ b/benchmark/hicache/README.md
+@@ -24,6 +24,15 @@ before its next turn (default `0`). Other clients can continue sending requests.
+ Rate and concurrency limits can delay sending further. With `--enable-round-barrier`,
+ think time runs concurrently with the barrier wait.
+ 
++If one think time for all is longer than a pass over the clients, they come back in the order
++they left. An LRU cache then finds everyone's history until the histories outgrow it, and after
++that no one's. `--think-time-sigma` draws every wait from a log-normal distribution with
++`--think-time` as its median, and `--think-time-max` caps the longest draws, so that one client
++does not keep the run open. For example, `--think-time 5 --think-time-sigma 1.6 --think-time-max 60`.
++In five public traces of chat and coding-agent use the middle half of the pauses between two
++messages fits a sigma of 1.45 to 1.72
++([conversation-pauses](https://github.com/btb-intelligence/conversation-pauses)).
++
+ Note: The performance gain of hierarchical caching depends on the ratio of reusable tokens to GPU memory capacity. The more tokens to be reused, the larger the model, and the more constrained the GPU memory size, the greater the benefit one can expect from hierarchical caching.
+ 
+ 
+diff --git a/benchmark/hicache/bench_multiturn.py b/benchmark/hicache/bench_multiturn.py
+index ea8291e1c8..ca63e1aa61 100644
+--- a/benchmark/hicache/bench_multiturn.py
++++ b/benchmark/hicache/bench_multiturn.py
+@@ -1,12 +1,12 @@
+ import argparse
+ import asyncio
++import heapq
+ import json
+ import math
+ import queue
+ import random
+ import threading
+ import time
+-from collections import deque
+ from datetime import datetime
+ 
+ import numpy as np
+@@ -154,6 +154,19 @@ def parse_args():
+         default=0.0,
+         help="Minimum seconds each client waits after a response before its next turn.",
+     )
++    parser.add_argument(
++        "--think-time-sigma",
++        type=float,
++        default=0.0,
++        help="Sigma of a log-normal think time with --think-time as its median. "
++        "0 keeps every wait at --think-time.",
++    )
++    parser.add_argument(
++        "--think-time-max",
++        type=float,
++        default=math.inf,
++        help="Longest wait that --think-time-sigma may draw, in seconds.",
++    )
+     parser.add_argument(
+         "--ready-queue-policy",
+         type=str,
+@@ -202,6 +215,12 @@ def parse_args():
+     args = parser.parse_args()
+     if not math.isfinite(args.think_time) or args.think_time < 0:
+         parser.error("--think-time must be finite and non-negative")
++    if not math.isfinite(args.think_time_sigma) or args.think_time_sigma < 0:
++        parser.error("--think-time-sigma must be finite and non-negative")
++    if args.think_time_sigma and not args.think_time:
++        parser.error("--think-time-sigma requires --think-time > 0")
++    if not args.think_time_max >= args.think_time:
++        parser.error("--think-time-max must not be below --think-time")
+     if args.extra_request_body is not None:
+         if args.api_format != "openai":
+             parser.error("--extra-request-body requires --api-format openai")
+@@ -240,18 +259,47 @@ class ReadyQueue:
+     Thread-safe queue that can pop requests in different orders based on given policy.
+     """
+ 
+-    def __init__(self, init_requests=None, policy="random", think_time=0.0):
++    def __init__(
++        self,
++        init_requests=None,
++        policy="random",
++        think_time=0.0,
++        think_time_sigma=0.0,
++        think_time_max=math.inf,
++        seed=0,
++    ):
+         self.lock = threading.Lock()
+         self.requests = init_requests or []
+         self.policy = policy
+         self.think_time = think_time
+-        self.waiting = deque()
++        self.think_time_sigma = think_time_sigma
++        self.think_time_max = think_time_max
++        self.seed = seed
++        self.think_time_rngs = {}
++        # Heap of (ready_at, sequence number, item): a random delay does not
++        # preserve the response queue's completion order.
++        self.waiting = []
++        self.appended = 0
++
++    def draw_think_time(self, client_id):
++        if not self.think_time_sigma:
++            return self.think_time
++        # One generator per client: the waits of a client do not depend on the
++        # order in which the responses of all clients complete.
++        if client_id not in self.think_time_rngs:
++            self.think_time_rngs[client_id] = random.Random(f"{self.seed}-{client_id}")
++        rng = self.think_time_rngs[client_id]
++        return min(
++            rng.lognormvariate(math.log(self.think_time), self.think_time_sigma),
++            self.think_time_max,
++        )
+ 
+     def append(self, item, completed_at):
+         with self.lock:
+             if self.think_time:
+-                # A fixed delay preserves the response queue's completion order.
+-                self.waiting.append((completed_at + self.think_time, item))
++                ready_at = completed_at + self.draw_think_time(item[0])
++                heapq.heappush(self.waiting, (ready_at, self.appended, item))
++                self.appended += 1
+             else:
+                 self.requests.append(item)
+ 
+@@ -260,7 +308,7 @@ class ReadyQueue:
+             if self.waiting:
+                 now = time.perf_counter()
+                 while self.waiting and self.waiting[0][0] <= now:
+-                    _, item = self.waiting.popleft()
++                    _, _, item = heapq.heappop(self.waiting)
+                     self.requests.append(item)
+             if not self.requests:
+                 return None
+@@ -427,6 +475,9 @@ class WorkloadGenerator:
+             init_requests=init_requests,
+             policy=args.ready_queue_policy,
+             think_time=args.think_time,
++            think_time_sigma=args.think_time_sigma,
++            think_time_max=args.think_time_max,
++            seed=args.seed,
+         )
+         self.candidate_inputs = self.candidate_inputs[args.num_clients :]
+ 
+diff --git a/test/registered/unit/bench/test_hicache_multiturn.py b/test/registered/unit/bench/test_hicache_multiturn.py
+index eceecae5a4..441cbfb533 100644
+--- a/test/registered/unit/bench/test_hicache_multiturn.py
++++ b/test/registered/unit/bench/test_hicache_multiturn.py
+@@ -1,3 +1,4 @@
++import math
+ import runpy
+ import unittest
+ from pathlib import Path
+@@ -52,6 +53,81 @@ class TestThinkTime(CustomTestCase):
+                 self.assertEqual(queue.pop(), second)
+                 self.assertIsNone(queue.pop())
+ 
++    def test_sigma_default_is_fixed_delay(self):
++        args = self.parse_args("--think-time", "0.5")
++        self.assertEqual(args.think_time_sigma, 0)
++
++    def test_invalid_sigma(self):
++        for value in ("-1", "inf", "nan"):
++            with self.subTest(value=value), patch("sys.stderr"):
++                with self.assertRaises(SystemExit):
++                    self.parse_args("--think-time", "0.5", "--think-time-sigma", value)
++        with patch("sys.stderr"), self.assertRaises(SystemExit):
++            self.parse_args("--think-time-sigma", "1.6")
++        for value in ("4", "nan"):
++            with self.subTest(maximum=value), patch("sys.stderr"):
++                with self.assertRaises(SystemExit):
++                    self.parse_args("--think-time", "5", "--think-time-max", value)
++
++    @patch("time.perf_counter")
++    def test_random_delays_release_by_deadline(self, clock):
++        args = self.parse_args("--think-time", "0.5", "--think-time-sigma", "1.6")
++        for policy in ("fifo", "random"):
++            with self.subTest(policy=policy):
++                queue = self.bench["ReadyQueue"](
++                    ["A", "B"], policy, args.think_time, args.think_time_sigma
++                )
++                first, second = queue.pop(), queue.pop()
++                with patch(
++                    "random.Random.lognormvariate", side_effect=[0.75, 0.25]
++                ) as draw:
++                    queue.append(first, completed_at=10)
++                    queue.append(second, completed_at=10)
++                draw.assert_called_with(math.log(0.5), 1.6)
++                clock.return_value = 10.5
++                self.assertEqual(queue.pop(), second)
++                self.assertIsNone(queue.pop())
++                clock.return_value = 10.75
++                self.assertEqual(queue.pop(), first)
++                self.assertIsNone(queue.pop())
++
++    def test_waits_do_not_depend_on_completion_order(self):
++        def waits(order, seed):
++            queue = self.bench["ReadyQueue"](
++                think_time=5, think_time_sigma=1.6, seed=seed
++            )
++            for client in order:
++                queue.append((client, None), completed_at=0)
++            return {(item, at) for at, _, item in queue.waiting}
++
++        self.assertEqual(waits([0, 1, 2], 1), waits([2, 0, 1], 1))
++        self.assertNotEqual(waits([0, 1, 2], 1), waits([0, 1, 2], 2))
++
++    @patch("time.perf_counter")
++    def test_median_delay_is_think_time(self, clock):
++        queue = self.bench["ReadyQueue"](
++            policy="fifo", think_time=5, think_time_sigma=1.6
++        )
++        for client in range(4000):
++            queue.append((client, None), completed_at=0)
++        clock.return_value = 5
++        released = 0
++        while queue.pop() is not None:
++            released += 1
++        self.assertAlmostEqual(released / 4000, 0.5, delta=0.03)
++
++    @patch("time.perf_counter")
++    def test_maximum_caps_long_draws(self, clock):
++        queue = self.bench["ReadyQueue"](
++            policy="fifo", think_time=5, think_time_sigma=1.6, think_time_max=60
++        )
++        with patch("random.Random.lognormvariate", return_value=900):
++            queue.append("A2", completed_at=10)
++        clock.return_value = 69.5
++        self.assertIsNone(queue.pop())
++        clock.return_value = 70
++        self.assertEqual(queue.pop(), "A2")
++
+ 
+ if __name__ == "__main__":
+     unittest.main()
+-- 
+2.43.0
+

@@ -2,7 +2,7 @@
 A fixed think time against log-normal think times, on a simulated clock, through SGLang's own code.
 
 What is replayed, from benchmark/hicache/bench_multiturn.py of sgl-project/sglang#59644 with
-the --think-time-sigma branch on top:
+sglang_think_time_sigma.patch on top:
   - every client sends its whole history plus a new question each turn, the server answers
     after --latency seconds, the client thinks in the benchmark's own ReadyQueue (a fixed
     think time, or a log-normal one with that median) and comes back;
@@ -18,7 +18,7 @@ The clock is simulated: nothing waits for real, there is no server and no GPU. T
 simpler than in a real run: latency does not depend on a hit, and the new tokens of a request
 take cache room only when it ends.
 
-From the root of an SGLang checkout at the think-time-sigma branch:
+From the root of an SGLang checkout with the patch applied:
   PYTHONPATH=python python path/to/think_time_sglang.py          # the table
   PYTHONPATH=python python path/to/think_time_sglang.py --sweep  # think time 5 to 300 s
 """
