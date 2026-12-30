@@ -135,6 +135,33 @@ On our machine a Wednesday command takes about half an hour and a Sunday one abo
 
 A `cpu.prefetch` cannot join a lease yet, so the script adds the lease itself: right after the hint's job, a request that only accesses the hinted chunks finishes with a `cpu.retain`. vLLM's own code grants the lease, orders the evictions and ends the lease. Every hint here is followed by its request; one that is not would hold its room for nothing.
 
+## One think time for all, or a spread: SGLang's multi-turn benchmark
+
+`think_time_sglang.py` replays the client loop of `benchmark/hicache/bench_multiturn.py` on a simulated clock, through SGLang's own `ReadyQueue` and `RadixCache.create_simulated()` with LRU eviction: 256 clients, 5 turns, 16 requests per second. The cache has one size for the whole run, given as a share of all history tokens after turn 5. It is behind our comment in [sgl-project/sglang#59644](https://github.com/sgl-project/sglang/pull/59644).
+
+Returns that find their whole history in the cache:
+
+| cache | think time | turn 2 | turn 3 | turn 4 | turn 5 | all |
+|---:|---|---:|---:|---:|---:|---:|
+| 25% | fixed 93 s | 43% | 0% | 0% | 0% | 11% |
+| 25% | log-normal, median 93 s | 41% | 60% | 68% | 73% | 60% |
+| 25% | log-normal, median 5 s, at most 60 s | 58% | 53% | 58% | 64% | 58% |
+| 50% | fixed 93 s | 100% | 74% | 0% | 0% | 43% |
+| 50% | log-normal, median 93 s | 75% | 82% | 89% | 91% | 84% |
+| 50% | log-normal, median 5 s, at most 60 s | 84% | 82% | 86% | 86% | 84% |
+
+A pass over the clients takes 16 s here. If one think time for all is longer than that, the clients come back in the order they left. The cache finds everyone's history until the histories outgrow it, and after that no one's. A fixed 5 s is shorter than a pass, so the `random` policy of the benchmark shuffles the clients: 29% and 77%.
+
+The log-normal rows use sigma 1.6. For the traces above, ln(p75 / p25) / 1.35 gives a sigma of 1.45 to 1.72. That describes the middle half of the pauses; the long tail is heavier. The short version ends after 3 minutes on the simulated clock.
+
+```
+export PYTHONPATH=python   # from the root of an SGLang checkout at the branch think-time-sigma
+python path/to/think_time_sglang.py --seeds 1 2 3 --by-turn
+python path/to/think_time_sglang.py --seeds 1 2 3 --by-turn --think-times 5 --think-time-max 60
+```
+
+The branch is in [btb-intelligence/sglang](https://github.com/btb-intelligence/sglang/tree/think-time-sigma). There is no server and no GPU here. Latency does not depend on a hit, and the new tokens of a request take cache room only when it ends.
+
 ## What this does not show
 
 - It is not a picture of all chat. Only Bailian and WildChat are chat. The other rows are people working with coding agents and assistants.
