@@ -230,6 +230,29 @@ python path/to/think_time_sglang.py --seeds 1 2 3 --by-turn --think-times 5 --th
 
 The patch adds `--think-time-sigma` and `--think-time-max` to the benchmark. There is no server and no GPU here. Latency does not depend on a hit, and the new tokens of a request take cache room only when it ends.
 
+## Does a stage last long enough for the long pauses? inference-perf
+
+`stages_inference_perf.py` runs the `conversation_replay` generator of [inference-perf](https://github.com/kubernetes-sigs/inference-perf) on a simulated clock and counts the returns: requests that continue a conversation after a pause. It is behind our comment in [kubernetes-sigs/inference-perf#1359](https://github.com/kubernetes-sigs/inference-perf/pull/1359), which adds a profile with long pauses to `interactive-chat`. The share of the returns that come after more than five minutes, averaged over 20 seeds, with 5 s per reply:
+
+| concurrency level | 300 requests per stage, 50 conversations | 10 requests per slot, 250 conversations |
+|---:|---:|---:|
+| 10 | 20% | 20% |
+| 20 | 17% | 19% |
+| 30 | 14% | 19% |
+| 40 | 10% | 18% |
+| 50 | 6% | 18% |
+| all five stages | 4.7 h | 4.3 h |
+
+With a fixed number of requests, a slot sends fewer of them at a higher level, and the stage is over before many of the long pauses are. With as many slots as conversations, the ones with short pauses also come round more often. Between levels, part of the change in cache reuse would then come from the workload. The small pool has one more effect: a third or more of the requests in a stage repeat a turn that was already sent in it. With 250 conversations none do.
+
+```
+cd path/to/inference-perf   # 4ffa042, with the workload file from #1359 at 6b7571a5
+python path/to/stages_inference_perf.py workload-catalog/interactive-chat/inference-perf-long-pauses.yaml --seeds 20
+python path/to/stages_inference_perf.py workload-catalog/interactive-chat/inference-perf-long-pauses.yaml --per-slot 10 --conversations 250 --seeds 20
+```
+
+Without `--seeds` the script uses the seed of the workload, which gives the table in our comment.
+
 ## What this does not show
 
 - It is not a picture of all chat. Only Bailian and WildChat are chat. The other rows are people working with coding agents and assistants.
