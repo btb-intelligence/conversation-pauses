@@ -253,6 +253,34 @@ python path/to/stages_inference_perf.py workload-catalog/interactive-chat/infere
 
 Without `--seeds` the script uses the seed of the workload, which gives the table in our comment.
 
+## What does the empty part of a CPU cache cost? LMCache's L1
+
+`l1_headroom_lmcache.py` replays a day of the Copilot trace through LMCache's own L1 manager, LRU policy and eviction loop, driven by the clock of the trace. LMCache starts to evict when L1 is as full as its watermark says, and frees a share of it, the ratio, so a part of L1 is always empty. The script is behind our change to the tuning advice in the LMCache docs, [LMCache/LMCache#7995](https://github.com/LMCache/LMCache/pull/7995).
+
+Share of prompt tokens that neither the GPU cache nor L1 has. L1 holds 40% or 80% of the KV of live sessions:
+
+| watermark / ratio | L1 in use | Wed, 40% | Wed, 80% | Sun, 40% | Sun, 80% |
+|---|---:|---:|---:|---:|---:|
+| 0.7 / 0.2 | 63–64% | 18.0% | 11.3% | 17.3% | 10.1% |
+| 0.8 / 0.3 | 69% | 17.2% | 10.7% | 16.4% | 9.5% |
+| 0.8 / 0.2, the default | 72–73% | 16.5% | 10.3% | 15.7% | 9.1% |
+| 0.9 / 0.1 | 86% | 14.7% | 9.2% | 13.8% | 7.9% |
+| 0.95 / 0.05 | 93% | 13.9% | 8.7% | 13.0% | 7.4% |
+
+A full L1 evicts all the time at any setting. A lower watermark or a higher ratio only keeps more of it empty. In the same memory, `0.9 / 0.1` leaves 11–13% fewer tokens to compute than the default, and `0.95 / 0.05` 15–19% fewer. The price is room for bursts, because the loop runs once per second. In the runs behind the table no write failed for lack of room, but the smaller L1 is, the sooner it happens: with `--every 16` on Sunday at 40%, where L1 holds 0.5M tokens, about 6% of the writes found no room at `0.95 / 0.05` and about 1% at `0.9 / 0.1`.
+
+```
+pip install torch --index-url https://download.pytorch.org/whl/cpu
+pip install lmcache==0.6.0
+python l1_headroom_lmcache.py pauses-cache/date.2026-06-07.tar.gz 0.8,0.2 0.95,0.05 --share 0.8
+```
+
+The first line takes the CPU build of PyTorch and keeps the downloads at 0.5 GB. Without it, LMCache brings the CUDA libraries along, 3.4 GB in all.
+
+A setting takes 15 to 30 minutes for Sunday and one to two hours for Wednesday, on one core. `--every 8` replays every eighth session with an L1 an eighth of the size. Wednesday then stays within 0.4 points of the table. Sunday comes out up to 5 points higher, with the rows in the same order.
+
+There is no GPU and no L2 here, and the script needs neither. The GPU cache is a list of chunks in exact LRU order, a quarter of L1's size, and KV is stored at 8,192 tokens per second.
+
 ## What this does not show
 
 - It is not a picture of all chat. Only Bailian and WildChat are chat. The other rows are people working with coding agents and assistants.
